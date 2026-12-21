@@ -1117,13 +1117,14 @@ class Desktop:
                 owner.checkpoint_current()
                 uia.SendKeys(_escape_text_for_sendkeys(ch), interval=0.04, waitTime=0.05)
                 owner.record_step_current()
-        if clear or text:
-            note, landed = self._read_back(target, text, clear, has_control_chars)
-            notes.append(note)
-            if not landed:
-                if press_enter:
-                    notes.append("Enter was not pressed.")
-                raise RuntimeError(" ".join(note for note in notes if note))
+        # An empty text without clear only reads the field: a way to check a value
+        # (a sign, an amount) that the UI tree does not expose.
+        note, landed = self._read_back(target, text, clear, has_control_chars)
+        notes.append(note)
+        if not landed:
+            if press_enter:
+                notes.append("Enter was not pressed.")
+            raise RuntimeError(" ".join(note for note in notes if note))
         if press_enter:
             owner.checkpoint_current()
             uia.SendKeys("{Enter}", waitTime=0.05)

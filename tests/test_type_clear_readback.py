@@ -357,6 +357,19 @@ def test_append_reads_back_without_clearing(
     assert note == "Field reads back 'abc'."
 
 
+def test_an_empty_type_reads_the_field_back_and_types_nothing(
+    desktop: Desktop, focus: Callable[..., list[str]]
+) -> None:
+    # Legacy dialogs leave some edits out of the UI tree; reading the field this way
+    # is how an agent checks an amount's sign before pressing OK.
+    keys = focus(FakeField("-1 434,58"))
+
+    note = desktop.type(loc=(100, 100), text="")
+
+    assert keys == []
+    assert note == "Field reads back '-1 434,58'."
+
+
 def test_long_values_are_cut_in_the_answer(
     desktop: Desktop, focus: Callable[..., list[str]]
 ) -> None:
