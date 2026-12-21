@@ -195,6 +195,13 @@ def _send_shortcut_vk(vk: int, down: bool) -> None:
         )
 
 
+# DWMWINDOWATTRIBUTE: nonzero when DWM hides a window (dwmapi.h).
+_DWMWA_CLOAKED = 14
+# Hover popups over a window: common-controls tooltips (tooltips_class32),
+# WinForms and Delphi hint windows. They forward the mouse to what lies beneath.
+_HOVER_POPUP_CLASS = re.compile(r"tooltip|hint", re.IGNORECASE)
+
+
 def _snapshot_profile_enabled() -> bool:
     value = os.getenv("WINDOWS_MCP_PROFILE_SNAPSHOT", "")
     return value.strip().lower() in {"1", "true", "yes", "on"}
@@ -913,10 +920,58 @@ class Desktop:
             )
 
     @staticmethod
-    def _modal_dialog_warning(x: int, y: int) -> str:
+    def _is_cloaked(hwnd: int) -> bool:
+        """Whether DWM hides the window (another virtual desktop, a suspended app)."""
+        cloaked = ctypes.c_uint(0)
+        result = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            ctypes.c_void_p(hwnd), _DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+        )
+        return result == 0 and cloaked.value != 0
+
+    @classmethod
+    def _top_level_window_at(cls, x: int, y: int) -> int:
+        """The front-most visible top-level window whose rectangle holds (x, y), or 0.
+
+        WindowFromPoint skips disabled windows, so behind a modal dialog it returns
+        whatever enabled window lies under the disabled owner instead of the owner,
+        and the modal check never fires. EnumWindows lists top-level windows in
+        z-order, disabled ones included. Click-through windows, hover tooltips and
+        hints (which pass the mouse on and never take keys) and this server's own
+        overlays are skipped.
+        """
+        own_pid = os.getpid()
+        found: list[int] = []
+
+        def callback(hwnd, _):
+            try:
+                if (
+                    win32gui.IsWindowVisible(hwnd)
+                    and not win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+                    & win32con.WS_EX_TRANSPARENT
+                    and win32process.GetWindowThreadProcessId(hwnd)[1] != own_pid
+                    and not cls._is_cloaked(hwnd)
+                    and not _HOVER_POPUP_CLASS.search(win32gui.GetClassName(hwnd))
+                ):
+                    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+                    if left <= x < right and top <= y < bottom:
+                        found.append(hwnd)
+                        return False
+            except Exception:
+                pass
+            return True
+
+        try:
+            win32gui.EnumWindows(callback, None)
+        except Exception:
+            # pywin32 raises when the callback stops the enumeration early.
+            pass
+        return found[0] if found else 0
+
+    @classmethod
+    def _modal_dialog_warning(cls, x: int, y: int) -> str:
         """Name the modal dialog that would swallow a click at (x, y), if any (#557)."""
         try:
-            root = win32gui.GetAncestor(win32gui.WindowFromPoint((x, y)), win32con.GA_ROOT)
+            root = cls._top_level_window_at(x, y)
             if not root or win32gui.IsWindowEnabled(root):
                 return ""
             popup = win32gui.GetWindow(root, win32con.GW_ENABLEDPOPUP)
@@ -926,15 +981,15 @@ class Desktop:
         except Exception:
             return ""
 
-    @staticmethod
-    def _blocking_popup(x: int, y: int) -> str | None:
+    @classmethod
+    def _blocking_popup(cls, x: int, y: int) -> str | None:
         """Describe the enabled popup that blocks the disabled window at (x, y), else None.
 
         None also covers a failed lookup and a disabled window with no distinct enabled
         popup, so only a confirmed block is reported (#700).
         """
         try:
-            root = win32gui.GetAncestor(win32gui.WindowFromPoint((x, y)), win32con.GA_ROOT)
+            root = cls._top_level_window_at(x, y)
             if not root or win32gui.IsWindowEnabled(root):
                 return None
             popup = win32gui.GetWindow(root, win32con.GW_ENABLEDPOPUP)
